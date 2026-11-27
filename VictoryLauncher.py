@@ -5,7 +5,15 @@ P=pathlib.Path(sys.executable if getattr(sys,'frozen',False) else __file__).reso
 SET=P/'launcher_settings.json'; REPO='stanley700206/VIctory-Belobug-AMD'; Q=queue.Queue()
 try: settings=json.loads(SET.read_text(encoding='utf-8'))
 except Exception: settings={}
-root=tk.Tk(); root.title('Victory Launcher v1.0.0'); root.geometry('850x700'); root.minsize(720,600); root.configure(bg='#171a21')
+if sys.platform == 'win32':
+ import ctypes
+ ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Victory.Launcher')
+root=tk.Tk(); root.title('Victory Launcher v1.0.1'); root.geometry('850x700'); root.minsize(720,600); root.configure(bg='#171a21')
+# Load the bundled Windows icon, including in PyInstaller one-file mode.
+icon_path=pathlib.Path(getattr(sys,'_MEIPASS',str(P)))/'logo.ico'
+if sys.platform == 'win32' and icon_path.is_file():
+ root.iconbitmap(default=str(icon_path))
+
 style=ttk.Style(); style.theme_use('clam'); style.configure('.',background='#222630',foreground='#e8edf5',fieldbackground='#303642',font=('Microsoft JhengHei UI',10)); style.configure('TButton',padding=7); style.map('TButton',background=[('active','#405474')]); style.configure('TCombobox',fieldbackground='#303642',foreground='white'); style.map('TCombobox',fieldbackground=[('readonly','#303642')],foreground=[('readonly','white')]); style.configure('Title.TLabel',font=('Microsoft JhengHei UI',20,'bold'))
 root.option_add('*TCombobox*Listbox.background','#303642'); root.option_add('*TCombobox*Listbox.foreground','white')
 def var(k,d=''): return tk.StringVar(value=settings.get(k,d))
