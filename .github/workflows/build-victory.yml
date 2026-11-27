@@ -1,0 +1,50 @@
+name: Build Victory Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+
+    steps:
+      - name: Download latest source code
+        uses: actions/checkout@v4
+        with:
+          repository: Belobug/VIctory-Belobug-AMD
+          submodules: recursive
+
+      - name: Setup Rust
+        shell: pwsh
+        run: |
+          rustup show
+          rustc --version
+          cargo --version
+
+      - name: Build Victory
+        shell: pwsh
+        run: |
+          cargo build --locked --profile diag -p victory --features diagnostics
+
+      - name: Prepare files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/target/diag
+          Copy-Item target/diag/*.exe dist/target/diag/
+          Copy-Item target/diag/*.dll dist/target/diag/ -ErrorAction SilentlyContinue
+          Copy-Item scripts dist/scripts -Recurse
+          Copy-Item victory.example.toml dist/
+          Copy-Item README.md dist/
+          Copy-Item LICENSE dist/
+          Copy-Item .victory-root dist/
+          git rev-parse HEAD | Out-File dist/BUILD-COMMIT.txt
+
+      - name: Upload compiled files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Victory-Windows-x64
+          path: dist/
+          retention-days: 7
