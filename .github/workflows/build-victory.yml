@@ -2,49 +2,119 @@ name: Build Victory Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if this commit was already released
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 * * * *'
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: victory-upstream-build
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: windows-2025
-
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      tag: ${{ steps.check.outputs.tag }}
+      needed: ${{ steps.check.outputs.needed }}
     steps:
-      - name: Download latest source code
+      - name: Check upstream and existing release
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          upstream=Belobug/VIctory-Belobug-AMD
+          branch=$(gh api "repos/$upstream" --jq .default_branch)
+          sha=$(gh api "repos/$upstream/commits/$branch" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          tag="victory-$sha"
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          needed=true
+          if grep -Fxq "$tag" <<< "$tags" && [[ "$FORCE" != true ]]; then
+            needed=false
+          fi
+          printf 'sha=%s\ntag=%s\nneeded=%s\n' "$sha" "$tag" "$needed" >> "$GITHUB_OUTPUT"
+          echo "Upstream: $branch / $sha; build needed: $needed"
+
+  build:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: windows-2025
+    steps:
+      - name: Download exact upstream commit
         uses: actions/checkout@v4
         with:
           repository: Belobug/VIctory-Belobug-AMD
+          ref: ${{ needs.check.outputs.sha }}
           submodules: recursive
-
+          persist-credentials: false
       - name: Setup Rust
         shell: pwsh
         run: |
           rustup show
           rustc --version
           cargo --version
-
       - name: Build Victory
         shell: pwsh
-        run: |
-          cargo build --locked --profile diag -p victory --features diagnostics
-
+        run: cargo build --locked --profile diag -p victory --features diagnostics
       - name: Prepare files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/target/diag
-          Copy-Item target/diag/*.exe dist/target/diag/
+          Copy-Item target/diag/victory.exe dist/target/diag/ -ErrorAction Stop
           Copy-Item target/diag/*.dll dist/target/diag/ -ErrorAction SilentlyContinue
-          Copy-Item scripts dist/scripts -Recurse
-          Copy-Item victory.example.toml dist/
-          Copy-Item README.md dist/
-          Copy-Item LICENSE dist/
-          Copy-Item .victory-root dist/
-          git rev-parse HEAD | Out-File dist/BUILD-COMMIT.txt
-
+          Copy-Item scripts dist/scripts -Recurse -ErrorAction Stop
+          foreach ($file in @('victory.example.toml','README.md','LICENSE','.victory-root')) {
+            Copy-Item -LiteralPath $file -Destination dist/ -Force -ErrorAction Stop
+          }
+          git rev-parse HEAD | Out-File dist/BUILD-COMMIT.txt -Encoding utf8
+          (Get-Date).ToUniversalTime().ToString('o') | Out-File dist/BUILD-DATE.txt -Encoding utf8
       - name: Upload compiled files
         uses: actions/upload-artifact@v4
         with:
           name: Victory-Windows-x64
           path: dist/
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download compiled files
+        uses: actions/download-artifact@v4
+        with:
+          name: Victory-Windows-x64
+          path: dist
+      - name: Package and publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.sha }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test -f dist/target/diag/victory.exe
+          test -f dist/.victory-root
+          (cd dist && zip -qr ../Victory-Windows-x64.zip .)
+          sha256sum Victory-Windows-x64.zip > SHA256SUMS.txt
+          date=$(TZ=Asia/Taipei date +%Y-%m-%d_%H%M)
+          title="Victory Windows $date (${SHA:0:8})"
+          notes=$(printf 'Upstream commit: https://github.com/Belobug/VIctory-Belobug-AMD/commit/%s\nBuild: Windows x64 / diag / diagnostics\nTime: %s (Taiwan)\nUnofficial build. Game files not included.\n' "$SHA" "$date")
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" Victory-Windows-x64.zip SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "$title" --notes "$notes" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" Victory-Windows-x64.zip SHA256SUMS.txt --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest --repo "$GITHUB_REPOSITORY"
+          fi
